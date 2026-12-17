@@ -92,6 +92,12 @@ my $sth_etag = $dbh->prepare(
 my $sth_userdom = $dbh->prepare(
     "select username, domain from subscriber where uuid=?"
 ) or die "Failed to prepare userdom query: $DBI::errstr";
+my $sth_fetch_vm = $dbh->prepare(
+    "select transcript_status from voicemail_spool where mailboxuser=? and msgnum=? and dir like '%/INBOX'"
+) or die "Failed to prepare delete-VM query: $DBI::errstr";
+my $sth_del_vm = $dbh->prepare(
+    "delete from voicemail_spool where mailboxuser=? and msgnum=? and dir like '%/INBOX'"
+) or die "Failed to prepare delete-VM query: $DBI::errstr";
 
 #----------------------------------------------------------------------
 sub log_syslog {
@@ -293,13 +299,13 @@ sub main {
         }
 
         my $extended = 1;
-        foreach my $arg (qw(msgnum from date duration)) {
+        foreach my $arg (qw(msgnum from date duration do_delete)) {
             defined($data{$arg} = $ARGV[$idx]) or $extended = 0;
             $idx++;
         }
 
         my $num_args = scalar @ARGV;
-        for (my $i = 10; $i < $num_args; $i += 3) {
+        for (my $i = $idx; $i < $num_args; $i += 3) {
             my $arg1 = $ARGV[$i];   # action: (a)dd/(r)ead/(d)elete
             my $arg2 = $ARGV[$i+1]; # id
             my $arg3 = $ARGV[$i+2]; # action
@@ -368,6 +374,27 @@ sub main {
         if ($extended &&
             $CONFIG{TRANSCRIBE} && $CONFIG{TRANSCRIBE} eq "yes") {
             transcribe();
+
+            if ($data{do_delete} // 0) {
+                # Wait until transcript is ready, then wait until we can be sure that it has been
+                # consumed by the mailer, then finally delete.
+                # Follows the same logic as in vmemailnotify
+                my $end = time() + ($CONFIG{TRANSCRIPT_POLL_LIMIT} || 120) + 60;
+                while (time() < $end) {
+                    $sth_fetch_vm->execute($data{uuid}, $data{msgnum} + 0);
+                    my $row = $sth_fetch_vm->fetchrow_arrayref();
+                    $sth_fetch_vm->finish();
+                    if ($row && $row->[0] eq 'done') {
+                        last;
+                    }
+                    sleep($CONFIG{TRANSCRIPT_POLL_INTERVAL} || 5);
+                }
+                sleep(60);
+                $sth_del_vm->execute($data{uuid}, $data{msgnum} + 0);
+            }
+        }
+        elsif ($data{do_delete} // 0) {
+            $sth_del_vm->execute($data{uuid}, $data{msgnum} + 0);
         }
     };
     if ($EVAL_ERROR) {
