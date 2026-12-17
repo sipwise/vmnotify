@@ -40,7 +40,7 @@ if ($email =~ /^(.*)\@\@\@TRANSCRIPT\@\@\@(.*)$/s) {
     my $dbh = DBI->connect($dsn, $CONFIG{DB_USER}, $CONFIG{DB_PASS});
 
     if ($dbh && $uuid && defined($msgnum)) {
-        my $sth = $dbh->prepare('select transcript, transcript_status from voicemail_spool where mailboxuser=? and msgnum=?');
+        my $sth = $dbh->prepare('select transcript, transcript_status from voicemail_spool where mailboxuser=? and msgnum=? and dir like "%/INBOX"');
 
         my $end = time() + ($CONFIG{TRANSCRIPT_POLL_LIMIT} || 120);
         while (time() < $end) {
